@@ -1,0 +1,137 @@
+// Package win32 集中声明本项目用到的 Win32 / COM 原生调用、常量与结构体。
+//
+// 这里只做声明与薄封装，不含业务逻辑：DLL 全部按需加载（LazyDLL），
+// 其余包按需引用，避免各自 NewLazyDLL 重复声明。
+package win32
+
+import (
+	"syscall"
+	"unsafe"
+)
+
+// 系统 DLL
+var (
+	User32   = syscall.NewLazyDLL("user32.dll")
+	Dwmapi   = syscall.NewLazyDLL("dwmapi.dll")
+	Ole32    = syscall.NewLazyDLL("ole32.dll")
+	Advapi32 = syscall.NewLazyDLL("advapi32.dll")
+	Shell32  = syscall.NewLazyDLL("shell32.dll")
+	Kernel32 = syscall.NewLazyDLL("kernel32.dll")
+)
+
+// 按用途分组的导出函数
+var (
+	// user32：窗口枚举与查询
+	EnumWindows              = User32.NewProc("EnumWindows")
+	IsWindowVisible          = User32.NewProc("IsWindowVisible")
+	GetWindowTextLengthW     = User32.NewProc("GetWindowTextLengthW")
+	GetWindowLongPtrW        = User32.NewProc("GetWindowLongPtrW")
+	GetWindow                = User32.NewProc("GetWindow")
+	GetWindowThreadProcessId = User32.NewProc("GetWindowThreadProcessId")
+	GetForegroundWindow      = User32.NewProc("GetForegroundWindow")
+	GetClassLongPtrW         = User32.NewProc("GetClassLongPtrW")
+	SendMessageTimeoutW      = User32.NewProc("SendMessageTimeoutW")
+
+	// user32：消息循环与 WinEvent 钩子
+	SetWinEventHook  = User32.NewProc("SetWinEventHook")
+	GetMessageW      = User32.NewProc("GetMessageW")
+	TranslateMessage = User32.NewProc("TranslateMessage")
+	DispatchMessageW = User32.NewProc("DispatchMessageW")
+	PostQuitMessage  = User32.NewProc("PostQuitMessage")
+	PostMessageW     = User32.NewProc("PostMessageW")
+
+	// user32：窗口类与窗口
+	RegisterClassExW = User32.NewProc("RegisterClassExW")
+	CreateWindowExW  = User32.NewProc("CreateWindowExW")
+	DefWindowProcW   = User32.NewProc("DefWindowProcW")
+	DestroyWindow    = User32.NewProc("DestroyWindow")
+
+	// user32：菜单与图标
+	CreatePopupMenu        = User32.NewProc("CreatePopupMenu")
+	AppendMenuW            = User32.NewProc("AppendMenuW")
+	TrackPopupMenu         = User32.NewProc("TrackPopupMenu")
+	DestroyMenu            = User32.NewProc("DestroyMenu")
+	GetCursorPos           = User32.NewProc("GetCursorPos")
+	SetForegroundWindow    = User32.NewProc("SetForegroundWindow")
+	LoadIconW              = User32.NewProc("LoadIconW")
+	LoadImageW             = User32.NewProc("LoadImageW")
+	GetSystemMetrics       = User32.NewProc("GetSystemMetrics")
+	RegisterWindowMessageW = User32.NewProc("RegisterWindowMessageW")
+
+	// dwmapi：合成刷新
+	DwmFlush = Dwmapi.NewProc("DwmFlush")
+
+	// ole32：COM 初始化与实例创建
+	CoInitializeEx   = Ole32.NewProc("CoInitializeEx")
+	CoCreateInstance = Ole32.NewProc("CoCreateInstance")
+
+	// advapi32：注册表
+	RegOpenKeyExW    = Advapi32.NewProc("RegOpenKeyExW")
+	RegQueryValueExW = Advapi32.NewProc("RegQueryValueExW")
+	RegSetValueExW   = Advapi32.NewProc("RegSetValueExW")
+	RegDeleteValueW  = Advapi32.NewProc("RegDeleteValueW")
+	RegCloseKey      = Advapi32.NewProc("RegCloseKey")
+
+	// shell32：托盘图标
+	ShellNotifyIconW       = Shell32.NewProc("Shell_NotifyIconW")
+	ShellNotifyIconGetRect = Shell32.NewProc("Shell_NotifyIconGetRect")
+
+	// kernel32：进程、模块、事件与互斥体
+	GetModuleHandleW           = Kernel32.NewProc("GetModuleHandleW")
+	CreateMutexW               = Kernel32.NewProc("CreateMutexW")
+	OpenProcess                = Kernel32.NewProc("OpenProcess")
+	QueryFullProcessImageNameW = Kernel32.NewProc("QueryFullProcessImageNameW")
+	CloseHandle                = Kernel32.NewProc("CloseHandle")
+	CreateEventW               = Kernel32.NewProc("CreateEventW")
+	SetEvent                   = Kernel32.NewProc("SetEvent")
+	WaitForSingleObject        = Kernel32.NewProc("WaitForSingleObject")
+)
+
+// COM 初始化与上下文常量（ole32）
+const (
+	CoInitApartment = 0x2  // COINIT_APARTMENTTHREADED
+	ClsctxInproc    = 0x1  // CLSCTX_INPROC_SERVER
+	ClsctxAll       = 0x17 // CLSCTX_ALL
+)
+
+// GUID 是 COM 的全局唯一标识符
+type GUID struct {
+	Data1 uint32
+	Data2 uint16
+	Data3 uint16
+	Data4 [8]byte
+}
+
+// MSG 是 GetMessageW 使用的消息结构
+type MSG struct {
+	Hwnd    uintptr
+	Message uint32
+	WParam  uintptr
+	LParam  uintptr
+	Time    uint32
+	PtX     int32
+	PtY     int32
+}
+
+// CallVt 调用 COM 虚表中带 1 个参数的方法
+func CallVt(obj uintptr, index int, arg uintptr) uintptr {
+	vtbl := *(*uintptr)(unsafe.Pointer(obj))
+	fn := *(*uintptr)(unsafe.Pointer(vtbl + uintptr(index)*unsafe.Sizeof(uintptr(0))))
+	r, _, _ := syscall.SyscallN(fn, obj, arg)
+	return r
+}
+
+// CallVt2 调用 COM 虚表中带 2 个参数的方法
+func CallVt2(obj uintptr, index int, a1, a2 uintptr) uintptr {
+	vtbl := *(*uintptr)(unsafe.Pointer(obj))
+	fn := *(*uintptr)(unsafe.Pointer(vtbl + uintptr(index)*unsafe.Sizeof(uintptr(0))))
+	r, _, _ := syscall.SyscallN(fn, obj, a1, a2)
+	return r
+}
+
+// Release 调用 IUnknown::Release（虚表索引 2）
+func Release(obj uintptr) {
+	if obj != 0 {
+		CallVt(obj, 2, 0)
+	}
+}
