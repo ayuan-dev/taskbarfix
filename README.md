@@ -1,0 +1,97 @@
+# TaskbarFix
+
+修复 Windows 11 **切换虚拟桌面后任务栏按钮图标变成白方块**的问题。
+
+用 `Ctrl + Win + 方向键` 切桌面后，任务栏上的应用图标会变成白色方块，微软到 Windows 11 26300.10253 仍未修复，也没有官方补丁。本工具用外部强制重建任务栏按钮的方式绕过：在桌面切换的瞬间对窗口执行 `ITaskbarList::DeleteTab` + `AddTab`，让任务栏重新读取图标，且重建被切换动画遮挡，肉眼无感。
+
+## 特性
+
+- **切桌面瞬间重建**：轮询注册表 `CurrentVirtualDesktop` 检测切换，延迟参数默认全 0，重建藏在切换动画里，不闪不抖
+- **只处理当前桌面**：用 `IVirtualDesktopManager::IsWindowOnCurrentVirtualDesktop` 过滤，不会把其它桌面的窗口拉到当前任务栏
+- **任务视图静默**：前台是 `ShellExperienceHost`（Win+Tab）期间完全不动作，避免鼠标划过预览触发几十次重建
+- **托盘菜单**：立即修复 / ✓ 监听中 · ✕ 暂停监听 / ✓ 开机自启 / 退出，动作结果有气泡提示
+- **单实例保护**：已有一个实例在跑时，再次双击只会执行一次修复并提示，不会起第二个常驻进程
+- **零第三方依赖**：只调用 Win32 / COM，GUI 子系统无控制台窗口
+
+## 系统要求
+
+- Windows 11（amd64），需要在用户会话中运行（不是 Windows 服务）
+- 自行构建需要 Go 1.25 或更高
+
+## 快速开始
+
+1. 取到 `taskbarfix.exe` 与 `taskbarfix.ico`，**放在同一目录**（图标缺失会回退为系统通用图标）
+2. 双击 `taskbarfix.exe`，托盘出现图标（默认在 `^` 折叠区，可拖到任务栏常显）
+3. 需要开机自启时：托盘图标右键 → `开机自启`
+
+## 构建
+
+```powershell
+.\build.ps1          # 产物：dist\taskbarfix.exe + dist\taskbarfix.ico
+.\build.ps1 -Icon    # 图标有变更时，先重生成 cmd\taskbarfix\rsrc.syso 再编译
+```
+
+等价的手工命令：
+
+```powershell
+rsrc.exe -ico assets\taskbarfix.ico -o cmd\taskbarfix\rsrc.syso -arch amd64
+go build -trimpath -ldflags "-s -w -H=windowsgui" -o dist\taskbarfix.exe .\cmd\taskbarfix
+Copy-Item assets\taskbarfix.ico dist\
+```
+
+`rsrc.exe` 来自 `go install github.com/akavel/rsrc@latest`；`rsrc.syso` 必须位于 main 包目录才会被链接进 exe 图标。
+
+## 命令行参数
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `-switchsettle` | 0 | 桌面切换沉淀时间（ms）。调大更稳，但重建更容易被看见 |
+| `-switchdelay` | 0 | 桌面稳定后的额外等待（ms） |
+| `-switchcooldown` | 0 | 两次切换处理的最小间隔（ms） |
+| `-interval` | 40 | 主循环轮询间隔（ms） |
+| `-method` | retab | `retab`（删按钮重建，有效）/ `resend`（重发图标，实测无效但无副作用） |
+| `-noswitch` | 关 | 不处理桌面切换（排障用） |
+| `-newwindow` | 关 | 启用新窗口监听（默认关闭：Windows 自身正常，介入只会造成抖动） |
+| `-quiet` / `-maxwait` | 220 / 600 | 仅 `-newwindow` 生效：新窗口静默合并的等待时间 |
+| `-once` | 关 | 执行一次全量处理后退出（手动修复用） |
+| `-notray` | 关 | 不显示托盘图标，纯后台运行 |
+| `-log` | `%LOCALAPPDATA%\TaskbarFix.log` | 日志文件路径 |
+
+## 开机自启
+
+托盘右键点 `✓ 开机自启` / `✕ 开机自启` 即可切换，写的是当前用户登录项，无需管理员权限：
+
+```
+HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+    TaskbarFix = "D:\...\taskbarfix.exe"
+```
+
+程序被移动后首次运行会自动把登记路径改成新位置。**不要**用 NSSM 之类的服务方式（服务跑在 Session 0，看不到用户任务栏），也不建议与计划任务方式同时启用。
+
+## 目录结构
+
+```
+cmd/taskbarfix/      入口：参数、WinEvent 钩子、单实例、主循环
+internal/win32/      Win32 / COM 原生绑定
+internal/taskbar/    窗口枚举、虚拟桌面判定、重建按钮、重发图标
+internal/tray/       托盘图标、菜单、气泡、退出
+internal/autostart/  开机自启开关
+internal/logx/       时间戳日志
+assets/              图标资源；docs/ 详细开发文档
+```
+
+## 已知限制
+
+1. 治标不治本：缺陷在 Windows 任务栏（XAML）内部，微软修复后即可退役
+2. 托盘图标默认进入 `^` 折叠区，需在「设置 → 个性化 → 任务栏 → 其他系统托盘图标」里打开
+3. exe 未签名，通知气泡标题显示为 `taskbarfix.exe`
+4. 移动 exe 时必须同时带走 `taskbarfix.ico`
+5. 日志无自动轮转（当前量级很小）
+
+## 更多
+
+原理细节、已排除的无效方案、调参过程与踩坑记录见 [docs/开发文档.md](docs/开发文档.md)。
+
+## 许可证
+
+[MIT](LICENSE)
