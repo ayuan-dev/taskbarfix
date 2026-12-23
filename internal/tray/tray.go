@@ -527,66 +527,76 @@ func showMenu() {
 	var pt point
 	win32.GetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 
-	menu, _, _ := win32.CreatePopupMenu.Call()
-	defer win32.DestroyMenu.Call(menu)
-
-	// 顶部状态行：灰色不可点，直接给出运行状态与当前桌面窗口数
-	appendItem(menu, mfString|mfGrayed, 0, statusText())
-	appendItem(menu, mfSeparator, 0, "")
-
-	// 立即修复设为默认项（加粗，回车触发）
-	appendItem(menu, mfString, cmdFix, "立即修复(&F)")
-	appendItem(menu, mfString|checkedFlag(paused.Load()), cmdPause, "暂停监听(&P)")
-	appendItem(menu, mfString|checkedFlag(autostart.Enabled()), cmdAutostart, "开机自启(&A)")
-
-	appendItem(menu, mfSeparator, 0, "")
-	appendItem(menu, mfString, cmdOpenLog, "打开日志(&L)")
-	appendItem(menu, mfString, cmdOpenFolder, "打开程序目录(&D)")
-
-	appendItem(menu, mfSeparator, 0, "")
-	appendItem(menu, mfString, cmdUninstall, "卸载(&U)")
-	appendItem(menu, mfString, cmdQuit, "退出(&X)")
-
-	win32.SetMenuDefaultItem.Call(menu, cmdFix, 0)
-
-	win32.SetForegroundWindow.Call(trayHwnd)
-	r, _, _ := win32.TrackPopupMenu.Call(menu, tpmRightButton|tpmReturnCmd, uintptr(pt.X), uintptr(pt.Y), 0, trayHwnd, 0)
-	// 菜单关闭后补一条空消息，避免菜单短暂置顶残留
-	win32.PostMessageW.Call(trayHwnd, wmNull, 0, 0)
-
-	switch uint32(r) {
-	case cmdFix:
-		select {
-		case actions <- "fix":
-		default:
-		}
-	case cmdPause:
-		paused.Store(!paused.Load())
-		updateTrayState()
-	case cmdAutostart:
-		on, err := autostart.Toggle()
-		if err != nil {
-			logx.Printf("开机自启设置失败: %v", err)
-			showBalloon("TaskbarFix", "开机自启设置失败: "+err.Error())
+	// 勾选类操作执行后菜单会关闭，这里在同一位置重新弹出，
+	// 方便连续切换“暂停监听 / 开机自启”，不必每次都重新点击托盘图标。
+	for {
+		menu, _, _ := win32.CreatePopupMenu.Call()
+		if menu == 0 {
 			return
 		}
-		if on {
-			logx.Printf("已开启开机自启")
-			showBalloon("TaskbarFix", "已开启开机自启")
-		} else {
-			logx.Printf("已关闭开机自启")
-			showBalloon("TaskbarFix", "已关闭开机自启")
+
+		// 顶部状态行：灰色不可点，直接给出运行状态与当前桌面窗口数
+		appendItem(menu, mfString|mfGrayed, 0, statusText())
+		appendItem(menu, mfSeparator, 0, "")
+
+		// 立即修复设为默认项（加粗，回车触发）
+		appendItem(menu, mfString, cmdFix, "立即修复(&F)")
+		appendItem(menu, mfString|checkedFlag(paused.Load()), cmdPause, "暂停监听(&P)")
+		appendItem(menu, mfString|checkedFlag(autostart.Enabled()), cmdAutostart, "开机自启(&A)")
+
+		appendItem(menu, mfSeparator, 0, "")
+		appendItem(menu, mfString, cmdOpenLog, "打开日志(&L)")
+		appendItem(menu, mfString, cmdOpenFolder, "打开程序目录(&D)")
+
+		appendItem(menu, mfSeparator, 0, "")
+		appendItem(menu, mfString, cmdUninstall, "卸载(&U)")
+		appendItem(menu, mfString, cmdQuit, "退出(&X)")
+
+		win32.SetMenuDefaultItem.Call(menu, cmdFix, 0)
+
+		win32.SetForegroundWindow.Call(trayHwnd)
+		r, _, _ := win32.TrackPopupMenu.Call(menu, tpmRightButton|tpmReturnCmd, uintptr(pt.X), uintptr(pt.Y), 0, trayHwnd, 0)
+		win32.DestroyMenu.Call(menu)
+		// 菜单关闭后补一条空消息，避免菜单短暂置顶残留
+		win32.PostMessageW.Call(trayHwnd, wmNull, 0, 0)
+
+		switch uint32(r) {
+		case cmdFix:
+			select {
+			case actions <- "fix":
+			default:
+			}
+			return
+		case cmdPause:
+			paused.Store(!paused.Load())
+			updateTrayState()
+			logx.Printf("暂停监听 -> %v", paused.Load())
+			continue // 状态变了，重开菜单让勾选立即反映出来
+		case cmdAutostart:
+			if _, err := autostart.Toggle(); err != nil {
+				logx.Printf("开机自启设置失败: %v", err)
+				showBalloon("TaskbarFix", "开机自启设置失败: "+err.Error())
+			} else {
+				logx.Printf("开机自启 -> %v", autostart.Enabled())
+			}
+			continue
+		case cmdOpenLog:
+			openPath(logx.Path())
+			return
+		case cmdOpenFolder:
+			if exe, err := os.Executable(); err == nil {
+				openPath(filepath.Dir(exe))
+			}
+			return
+		case cmdUninstall:
+			runUninstall()
+			return
+		case cmdQuit:
+			requestQuit()
+			return
+		default: // 0 = 取消、ESC 或点击菜单外部
+			return
 		}
-	case cmdOpenLog:
-		openPath(logx.Path())
-	case cmdOpenFolder:
-		if exe, err := os.Executable(); err == nil {
-			openPath(filepath.Dir(exe))
-		}
-	case cmdUninstall:
-		runUninstall()
-	case cmdQuit:
-		requestQuit()
 	}
 }
 
