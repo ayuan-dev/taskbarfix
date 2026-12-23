@@ -32,6 +32,8 @@ var (
 	GetWindowThreadProcessId = User32.NewProc("GetWindowThreadProcessId")
 	GetForegroundWindow      = User32.NewProc("GetForegroundWindow")
 	GetClassLongPtrW         = User32.NewProc("GetClassLongPtrW")
+	GetClassNameW            = User32.NewProc("GetClassNameW")
+	GetWindowTextW           = User32.NewProc("GetWindowTextW")
 	SendMessageTimeoutW      = User32.NewProc("SendMessageTimeoutW")
 
 	// user32：消息循环与 WinEvent 钩子
@@ -72,8 +74,9 @@ var (
 	DeleteObject       = Gdi32.NewProc("DeleteObject")
 	DeleteDC           = Gdi32.NewProc("DeleteDC")
 
-	// dwmapi：合成刷新
-	DwmFlush = Dwmapi.NewProc("DwmFlush")
+	// dwmapi：合成刷新与窗口状态查询
+	DwmFlush              = Dwmapi.NewProc("DwmFlush")
+	DwmGetWindowAttribute = Dwmapi.NewProc("DwmGetWindowAttribute")
 
 	// ole32：COM 初始化与实例创建
 	CoInitializeEx   = Ole32.NewProc("CoInitializeEx")

@@ -30,6 +30,11 @@ const (
 	// PROCESS_QUERY_LIMITED_INFORMATION
 	processQueryLimitedInformation = 0x1000
 
+	// DWMWA_CLOAKED：被 DWM 隐藏的窗口（其它虚拟桌面、挂起的 UWP、输入法浮层等）
+	dwmwaCloaked  = 14
+	uwpCoreClass  = "Windows.UI.Core.CoreWindow"
+	uwpFrameClass = "ApplicationFrameWindow"
+
 	// ITaskbarList 在 vtable 中的方法索引（前 3 个是 IUnknown）
 	vtHrInit    = 3
 	vtAddTab    = 4
@@ -102,6 +107,7 @@ func IsAppWindow(hwnd uintptr) bool {
 var (
 	enumCallback uintptr
 	enumBuf      []uintptr
+	uwpFrames    = make(map[string]bool)
 )
 
 func init() {
@@ -116,13 +122,68 @@ func collectAppWindow(hwnd, lparam uintptr) uintptr {
 	return 1
 }
 
-// ListAppWindows 枚举当前虚拟桌面上的应用窗口
+// isCloaked 判断窗口是否被 DWM 隐藏（cloaked 的窗口不出现在任务栏上）
+func isCloaked(hwnd uintptr) bool {
+	var cloaked uint32
+	hr, _, _ := win32.DwmGetWindowAttribute.Call(
+		hwnd,
+		dwmwaCloaked,
+		uintptr(unsafe.Pointer(&cloaked)),
+		unsafe.Sizeof(cloaked),
+	)
+	return hr == 0 && cloaked != 0
+}
+
+// ListAppWindows 枚举当前虚拟桌面上的应用窗口。
+// 这里保持宽松（不做 cloaked 过滤），避免切换瞬间新桌面窗口尚未解除 cloaked 时被漏重建。
 func ListAppWindows() []uintptr {
 	enumBuf = enumBuf[:0]
 	win32.EnumWindows.Call(enumCallback, 0)
 	out := make([]uintptr, len(enumBuf))
 	copy(out, enumBuf)
 	return out
+}
+
+// ListTaskbarWindows 返回任务栏上真正有按钮的窗口，仅用于计数展示与排障：
+//   - 排除被 DWM 隐藏（cloaked）的窗口：其它桌面、挂起的 UWP、输入法浮层等，任务栏不给它们画按钮
+//   - UWP 应用的内容窗口（CoreWindow）与框架窗口（ApplicationFrameWindow）只保留框架窗口
+func ListTaskbarWindows() []uintptr {
+	all := ListAppWindows()
+
+	for k := range uwpFrames {
+		delete(uwpFrames, k)
+	}
+	for _, h := range all {
+		if class, title, _ := WindowInfo(h); class == uwpFrameClass {
+			uwpFrames[title] = true
+		}
+	}
+
+	out := make([]uintptr, 0, len(all))
+	for _, h := range all {
+		if isCloaked(h) {
+			continue
+		}
+		if class, title, _ := WindowInfo(h); class == uwpCoreClass && uwpFrames[title] {
+			continue
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+// WindowInfo 返回窗口的类名、标题与所属进程，用于排障时输出窗口清单
+func WindowInfo(hwnd uintptr) (class, title string, pid uint32) {
+	cls := make([]uint16, 256)
+	n, _, _ := win32.GetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&cls[0])), uintptr(len(cls)))
+	class = syscall.UTF16ToString(cls[:n])
+
+	t := make([]uint16, 512)
+	n, _, _ = win32.GetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&t[0])), uintptr(len(t)))
+	title = syscall.UTF16ToString(t[:n])
+
+	win32.GetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	return class, title, pid
 }
 
 // ---------- 任务视图判定 ----------

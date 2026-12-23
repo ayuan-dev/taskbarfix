@@ -99,6 +99,7 @@ func main() {
 	once := flag.Bool("once", false, "只执行一次全量处理后退出")
 	method := flag.String("method", "retab", "处理方式：retab（删除重建按钮，有闪动）或 resend（重发图标，无闪动）")
 	memstat := flag.Bool("memstat", false, "每 30 秒输出一次 Go 内存统计（排障用）")
+	dumpWindows := flag.Bool("dumpwindows", false, "输出当前桌面被统计的窗口清单后退出（排障用）")
 	logPath := flag.String("log", logx.DefaultPath(), "日志文件路径")
 	flag.Parse()
 
@@ -111,6 +112,16 @@ func main() {
 
 	// 系统使用深色主题时让托盘菜单跟随；必须在创建任何窗口前调用
 	tray.ApplySystemTheme()
+
+	if *dumpWindows {
+		wins := taskbar.ListTaskbarWindows()
+		logx.Printf("窗口清单 | 任务栏按钮 %d 个", len(wins))
+		for _, h := range wins {
+			class, title, pid := taskbar.WindowInfo(h)
+			logx.Printf("  hwnd=%#x pid=%d class=%s title=%q", h, pid, class, title)
+		}
+		return
+	}
 
 	if *once {
 		if *method == "resend" {
@@ -148,7 +159,7 @@ func main() {
 
 	useResend := *method == "resend"
 
-	wins := taskbar.ListAppWindows()
+	wins := taskbar.ListTaskbarWindows()
 	tray.SetWindowCount(len(wins))
 	logx.Printf("监听已启动 | 方式=%s 新窗口=%v 沉淀=%dms 等待=%dms 冷却=%dms 轮询=%dms 当前桌面按钮=%d",
 		*method, !noNewWindow, *switchSettle, *switchDelay, *switchCooldown, *interval, len(wins))
@@ -233,7 +244,7 @@ func main() {
 				}
 				known = fresh
 				lastKnownRefresh = time.Now()
-				tray.SetWindowCount(len(fresh))
+				tray.SetWindowCount(len(taskbar.ListTaskbarWindows()))
 			}
 
 			// 排障：定时输出 Go 内存统计
@@ -281,7 +292,7 @@ func main() {
 					}
 					known = fresh
 					lastKnownRefresh = time.Now()
-					tray.SetWindowCount(len(fresh))
+					tray.SetWindowCount(len(taskbar.ListTaskbarWindows()))
 					if *verifyDelay > 0 {
 						verifyAt = time.Now().Add(time.Duration(*verifyDelay) * time.Millisecond)
 						verifyPending = true // 连切时会被覆盖，最终只复核最后一跳
