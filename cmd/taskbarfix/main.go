@@ -137,8 +137,8 @@ func main() {
 		logx.Printf("开机自启路径已更新为当前程序路径")
 	}
 
-	lastDesktop := taskbar.DesktopSignature()
-	if lastDesktop == "" && !*noSwitch {
+	lastDesktop, haveDesktop := taskbar.DesktopSignature()
+	if !haveDesktop && !*noSwitch {
 		logx.Fatalf("错误: 读不到 CurrentVirtualDesktop，无法监听桌面切换")
 	}
 
@@ -165,7 +165,7 @@ func main() {
 
 	// 桌面切换沉淀：Win+Tab 里鼠标划过预览会连续改变桌面，必须等稳定后再动作
 	lastHandled := lastDesktop
-	var settleSig string
+	var settleSig [16]byte
 	var settleAt time.Time
 	var lastSwitchAction time.Time
 
@@ -211,7 +211,7 @@ func main() {
 		case <-ticker.C:
 			// 任务视图打开期间整体静默：悬停预览会连续改变桌面 ID，此时不能动作
 			if taskbar.TaskViewActive() {
-				settleSig = ""
+				settleSig = [16]byte{}
 				pending = make(map[uintptr]time.Time)
 				firstAtTime = time.Time{}
 				continue
@@ -235,12 +235,11 @@ func main() {
 
 			// 1) 桌面切换（带沉淀与冷却）
 			if !*noSwitch {
-				sig := taskbar.DesktopSignature()
-				if sig != "" && sig != settleSig {
+				if sig, ok := taskbar.DesktopSignature(); ok && sig != settleSig {
 					settleSig = sig
 					settleAt = time.Now()
 				}
-				if settleSig != "" && settleSig != lastHandled &&
+				if settleSig != ([16]byte{}) && settleSig != lastHandled &&
 					time.Since(settleAt) >= time.Duration(*switchSettle)*time.Millisecond &&
 					time.Since(lastSwitchAction) >= time.Duration(*switchCooldown)*time.Millisecond {
 					// 桌面已经稳定，且离上次动作够久

@@ -3,7 +3,6 @@
 package taskbar
 
 import (
-	"fmt"
 	"os"
 	"strings"
 	"syscall"
@@ -64,6 +63,12 @@ var (
 	vdmInstance uintptr
 )
 
+// 注册表路径/值名预先转成 UTF-16，避免轮询时每次分配
+var (
+	virtualDeskPathPtr, _  = syscall.UTF16PtrFromString(virtualDeskPath)
+	virtualDeskValuePtr, _ = syscall.UTF16PtrFromString(virtualDeskValue)
+)
+
 // ---------- 窗口判定 ----------
 
 // IsAppWindow 判断窗口是否属于需要在任务栏上占位的应用窗口
@@ -92,17 +97,31 @@ func IsAppWindow(hwnd uintptr) bool {
 	return pid != selfPid
 }
 
+// EnumWindows 的回调只注册一次：syscall.NewCallback 注册的闭包无法释放，
+// 每次枚举都新建会随运行时间持续泄漏，这里改成包级复用 + 复用一个收集切片。
+var (
+	enumCallback uintptr
+	enumBuf      []uintptr
+)
+
+func init() {
+	enumCallback = syscall.NewCallback(collectAppWindow)
+}
+
+func collectAppWindow(hwnd, lparam uintptr) uintptr {
+	// 只收集当前虚拟桌面上的窗口，否则 AddTab 会把其它桌面的窗口拉到当前桌面任务栏
+	if IsAppWindow(hwnd) && onCurrentDesktop(hwnd) {
+		enumBuf = append(enumBuf, hwnd)
+	}
+	return 1
+}
+
 // ListAppWindows 枚举当前虚拟桌面上的应用窗口
 func ListAppWindows() []uintptr {
-	var out []uintptr
-	cb := syscall.NewCallback(func(hwnd uintptr, lparam uintptr) uintptr {
-		// 只收集当前虚拟桌面上的窗口，否则 AddTab 会把其它桌面的窗口拉到当前桌面任务栏
-		if IsAppWindow(hwnd) && onCurrentDesktop(hwnd) {
-			out = append(out, hwnd)
-		}
-		return 1
-	})
-	win32.EnumWindows.Call(cb, 0)
+	enumBuf = enumBuf[:0]
+	win32.EnumWindows.Call(enumCallback, 0)
+	out := make([]uintptr, len(enumBuf))
+	copy(out, enumBuf)
 	return out
 }
 
@@ -295,40 +314,37 @@ func ResendAll() int {
 
 // ---------- 虚拟桌面 ----------
 
-// DesktopSignature 读取当前虚拟桌面 GUID 的前 16 字节作为切换签名
-func DesktopSignature() string {
+// DesktopSignature 读取当前虚拟桌面的 GUID（前 16 字节）。
+// 用定长数组返回、并复用注册表路径字符串，避免 40ms 轮询里反复分配。
+func DesktopSignature() (sig [16]byte, ok bool) {
 	var hKey syscall.Handle
-	pathPtr, _ := syscall.UTF16PtrFromString(virtualDeskPath)
 	r, _, _ := win32.RegOpenKeyExW.Call(
 		uintptr(syscall.HKEY_CURRENT_USER),
-		uintptr(unsafe.Pointer(pathPtr)),
+		uintptr(unsafe.Pointer(virtualDeskPathPtr)),
 		0,
 		keyRead,
 		uintptr(unsafe.Pointer(&hKey)),
 	)
 	if r != 0 {
-		return ""
+		return sig, false
 	}
 	defer win32.RegCloseKey.Call(uintptr(hKey))
 
-	namePtr, _ := syscall.UTF16PtrFromString(virtualDeskValue)
-	buf := make([]byte, 64)
+	var buf [64]byte
 	size := uint32(len(buf))
 	var typ uint32
 	r, _, _ = win32.RegQueryValueExW.Call(
 		uintptr(hKey),
-		uintptr(unsafe.Pointer(namePtr)),
+		uintptr(unsafe.Pointer(virtualDeskValuePtr)),
 		0,
 		uintptr(unsafe.Pointer(&typ)),
 		uintptr(unsafe.Pointer(&buf[0])),
 		uintptr(unsafe.Pointer(&size)),
 	)
-	if r != 0 || size == 0 {
-		return ""
-	}
 	// 只取前 16 字节（GUID），避免尾部字节变化造成误判
-	if size > 16 {
-		size = 16
+	if r != 0 || size < 16 {
+		return sig, false
 	}
-	return fmt.Sprintf("%X", buf[:size])
+	copy(sig[:], buf[:16])
+	return sig, true
 }
