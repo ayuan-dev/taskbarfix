@@ -91,6 +91,7 @@ func main() {
 	switchDelay := flag.Int("switchdelay", 0, "桌面切换后额外等待（毫秒）；默认 0，让重建藏在切换动画里")
 	switchSettle := flag.Int("switchsettle", 0, "桌面切换沉淀时间（毫秒）；默认 0 立即处理")
 	switchCooldown := flag.Int("switchcooldown", 0, "两次切换处理的最小间隔（毫秒）")
+	verifyDelay := flag.Int("verifydelay", 180, "切换处理后再复核一遍的延迟（毫秒）；修补个别窗口残留的白块，0 关闭")
 	interval := flag.Int("interval", 40, "主循环轮询间隔（毫秒）")
 	newWindowFlag := flag.Bool("newwindow", false, "启用新窗口监听（默认关闭：Windows 自身正常，介入只会造成抖动）")
 	noSwitch := flag.Bool("noswitch", false, "不处理桌面切换")
@@ -167,6 +168,11 @@ func main() {
 	var settleSig string
 	var settleAt time.Time
 	var lastSwitchAction time.Time
+
+	// 切换后复核：个别窗口在切换瞬间重建仍可能残留白块，稍后再补一遍
+	var verifyAt time.Time
+	verifyPending := false
+	verifyCount := 0
 
 	ticker := time.NewTicker(time.Duration(*interval) * time.Millisecond)
 	defer ticker.Stop()
@@ -264,11 +270,32 @@ func main() {
 					known = fresh
 					lastKnownRefresh = time.Now()
 					tray.SetWindowCount(len(fresh))
+					if *verifyDelay > 0 {
+						verifyAt = time.Now().Add(time.Duration(*verifyDelay) * time.Millisecond)
+						verifyPending = true // 连切时会被覆盖，最终只复核最后一跳
+					}
 					continue
 				}
 			}
 
-			// 2) 新窗口批量处理
+			// 2) 切换后复核：补一遍重建，修补个别窗口残留的白块
+			if verifyPending && !time.Now().Before(verifyAt) {
+				verifyPending = false
+				if tray.Paused() {
+					continue
+				}
+				var n int
+				if useResend {
+					n = taskbar.ResendAll()
+				} else {
+					n = taskbar.RetabAll()
+				}
+				verifyCount++
+				logx.Printf("复核 #%d -> 补处理 %d 个", verifyCount, n)
+				continue
+			}
+
+			// 3) 新窗口批量处理
 			if noNewWindow || len(pending) == 0 {
 				continue
 			}

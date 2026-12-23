@@ -85,6 +85,7 @@ Copy-Item assets\taskbarfix.ico dist\
 | `-switchsettle` | 0 | 桌面切换沉淀时间（ms）。调大更稳，但重建更容易被看见 |
 | `-switchdelay` | 0 | 桌面稳定后的额外等待（ms） |
 | `-switchcooldown` | 0 | 两次切换处理的最小间隔（ms） |
+| `-verifydelay` | 180 | 切换处理后再复核一遍的延迟（ms），修补偶发白块；0 关闭 |
 | `-interval` | 40 | 主循环轮询间隔（ms） |
 | `-method` | retab | `retab`（删按钮重建，有效）/ `resend`（重发图标，实测无效但无副作用） |
 | `-noswitch` | 关 | 不处理桌面切换（排障用） |
