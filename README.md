@@ -55,6 +55,12 @@ TaskbarFix · 监听中 · 当前桌面 5 个窗口
 
 绿色单文件工具没有安装器，所以卸载就是自清理 + 自删除。若自动删除失败，会弹框给出提示，此时手动删掉 `taskbarfix.exe`、`taskbarfix.ico` 即可。
 
+**删除范围只有上面三类**，实现上做了限制：
+
+- 日志只删文件名恰好是 `TaskbarFix.log` / `TaskbarFix.log.1` 的；用 `-log` 指到别处的自定义文件不会被删
+- 只删自己这个 exe 与同目录的 `taskbarfix.ico`（后者还需确认是普通文件），不动目录、不动同目录其它文件
+- 只删注册表 `Run` 下名为 `TaskbarFix` 的一个值，不碰其它键
+
 ## 构建
 
 ```powershell

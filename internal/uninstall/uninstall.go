@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -26,14 +27,27 @@ func Run(logPath, exePath string) error {
 	// 自启失败也要继续清理，避免因为一个残留条目卡住整个卸载
 	_ = autostart.Disable()
 
-	for _, p := range []string{logPath, logPath + ".1"} {
-		if p != "" {
-			os.Remove(p)
-		}
-	}
+	deleteLogs(logPath)
 
+	if !filepath.IsAbs(exePath) {
+		return fmt.Errorf("程序路径不是绝对路径，已取消自删除: %s", exePath)
+	}
+	targets := []string{exePath}
 	icoPath := filepath.Join(filepath.Dir(exePath), "taskbarfix.ico")
-	return scheduleSelfDelete(exePath, icoPath)
+	if info, err := os.Stat(icoPath); err == nil && info.Mode().IsRegular() {
+		targets = append(targets, icoPath)
+	}
+	return scheduleSelfDelete(targets...)
+}
+
+// deleteLogs 只删程序自己的日志（TaskbarFix.log / TaskbarFix.log.1）。
+// 用户用 -log 指到别处的文件一律不碰——宁可留个文件，也不能误删别的东西。
+func deleteLogs(logPath string) {
+	if logPath == "" || !strings.EqualFold(filepath.Base(logPath), "TaskbarFix.log") {
+		return
+	}
+	os.Remove(logPath)
+	os.Remove(logPath + ".1")
 }
 
 // scheduleSelfDelete 启动一个隐藏 cmd，等本进程退出后再删文件。
