@@ -17,6 +17,8 @@ var (
 	Advapi32 = syscall.NewLazyDLL("advapi32.dll")
 	Shell32  = syscall.NewLazyDLL("shell32.dll")
 	Kernel32 = syscall.NewLazyDLL("kernel32.dll")
+	Gdi32    = syscall.NewLazyDLL("gdi32.dll")
+	Uxtheme  = syscall.NewLazyDLL("uxtheme.dll")
 )
 
 // 按用途分组的导出函数
@@ -49,14 +51,26 @@ var (
 	// user32：菜单与图标
 	CreatePopupMenu        = User32.NewProc("CreatePopupMenu")
 	AppendMenuW            = User32.NewProc("AppendMenuW")
+	SetMenuDefaultItem     = User32.NewProc("SetMenuDefaultItem")
 	TrackPopupMenu         = User32.NewProc("TrackPopupMenu")
 	DestroyMenu            = User32.NewProc("DestroyMenu")
 	GetCursorPos           = User32.NewProc("GetCursorPos")
 	SetForegroundWindow    = User32.NewProc("SetForegroundWindow")
 	LoadIconW              = User32.NewProc("LoadIconW")
 	LoadImageW             = User32.NewProc("LoadImageW")
+	DrawIconEx             = User32.NewProc("DrawIconEx")
+	CreateIconIndirect     = User32.NewProc("CreateIconIndirect")
+	MessageBoxW            = User32.NewProc("MessageBoxW")
 	GetSystemMetrics       = User32.NewProc("GetSystemMetrics")
 	RegisterWindowMessageW = User32.NewProc("RegisterWindowMessageW")
+
+	// gdi32：暂停态图标绘制（离屏 DIB 去色）
+	CreateDIBSection   = Gdi32.NewProc("CreateDIBSection")
+	CreateCompatibleDC = Gdi32.NewProc("CreateCompatibleDC")
+	CreateBitmap       = Gdi32.NewProc("CreateBitmap")
+	SelectObject       = Gdi32.NewProc("SelectObject")
+	DeleteObject       = Gdi32.NewProc("DeleteObject")
+	DeleteDC           = Gdi32.NewProc("DeleteDC")
 
 	// dwmapi：合成刷新
 	DwmFlush = Dwmapi.NewProc("DwmFlush")
@@ -72,12 +86,14 @@ var (
 	RegDeleteValueW  = Advapi32.NewProc("RegDeleteValueW")
 	RegCloseKey      = Advapi32.NewProc("RegCloseKey")
 
-	// shell32：托盘图标
+	// shell32：托盘图标与打开文件/目录
 	ShellNotifyIconW       = Shell32.NewProc("Shell_NotifyIconW")
 	ShellNotifyIconGetRect = Shell32.NewProc("Shell_NotifyIconGetRect")
+	ShellExecuteW          = Shell32.NewProc("ShellExecuteW")
 
 	// kernel32：进程、模块、事件与互斥体
 	GetModuleHandleW           = Kernel32.NewProc("GetModuleHandleW")
+	GetProcAddress             = Kernel32.NewProc("GetProcAddress")
 	CreateMutexW               = Kernel32.NewProc("CreateMutexW")
 	OpenProcess                = Kernel32.NewProc("OpenProcess")
 	QueryFullProcessImageNameW = Kernel32.NewProc("QueryFullProcessImageNameW")
@@ -134,4 +150,17 @@ func Release(obj uintptr) {
 	if obj != 0 {
 		CallVt(obj, 2, 0)
 	}
+}
+
+// ProcByOrdinal 按导出序号取函数地址。
+//
+// GetProcAddress 识别序号要求传入 MAKEINTRESOURCE（直接把序号当指针），
+// 传字符串 "#135" 会被当成函数名查找从而失败。取不到时返回 0。
+func ProcByOrdinal(dllName string, ordinal uintptr) uintptr {
+	h, err := syscall.LoadLibrary(dllName)
+	if err != nil {
+		return 0
+	}
+	fn, _, _ := GetProcAddress.Call(uintptr(h), ordinal)
+	return fn
 }

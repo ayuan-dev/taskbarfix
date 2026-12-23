@@ -107,6 +107,9 @@ func main() {
 		logx.Fatalf("错误: CoInitializeEx 失败 0x%X", hr)
 	}
 
+	// 系统使用深色主题时让托盘菜单跟随；必须在创建任何窗口前调用
+	tray.ApplySystemTheme()
+
 	if *once {
 		if *method == "resend" {
 			n := taskbar.ResendAll()
@@ -143,8 +146,10 @@ func main() {
 
 	useResend := *method == "resend"
 
+	wins := taskbar.ListAppWindows()
+	tray.SetWindowCount(len(wins))
 	logx.Printf("监听已启动 | 方式=%s 新窗口=%v 沉淀=%dms 等待=%dms 冷却=%dms 轮询=%dms 当前桌面按钮=%d",
-		*method, !noNewWindow, *switchSettle, *switchDelay, *switchCooldown, *interval, len(taskbar.ListAppWindows()))
+		*method, !noNewWindow, *switchSettle, *switchDelay, *switchCooldown, *interval, len(wins))
 
 	pending := make(map[uintptr]time.Time)
 	var lastNewAt, firstAtTime time.Time
@@ -219,6 +224,7 @@ func main() {
 				}
 				known = fresh
 				lastKnownRefresh = time.Now()
+				tray.SetWindowCount(len(fresh))
 			}
 
 			// 1) 桌面切换（带沉淀与冷却）
@@ -257,6 +263,7 @@ func main() {
 					}
 					known = fresh
 					lastKnownRefresh = time.Now()
+					tray.SetWindowCount(len(fresh))
 					continue
 				}
 			}

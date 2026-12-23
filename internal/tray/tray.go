@@ -3,6 +3,7 @@
 package tray
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 
 	"taskbarfix/internal/autostart"
 	"taskbarfix/internal/logx"
+	"taskbarfix/internal/uninstall"
 	"taskbarfix/internal/win32"
 )
 
@@ -20,9 +22,10 @@ const (
 	wmTray         = wmApp + 1
 	wmSignal       = wmApp + 2
 	wmStartBalloon = wmApp + 3
+	wmNull         = 0x0000
 	wmDestroy      = 0x0002
+	wmLButtonUp    = 0x0202
 	wmRButtonUp    = 0x0205
-	wmLButtonDbl   = 0x0203
 	wmContextMenu  = 0x007B
 	wmClose        = 0x0010
 
@@ -39,6 +42,8 @@ const (
 	niffInfo  = 0x1
 
 	mfString    = 0x0
+	mfChecked   = 0x8
+	mfGrayed    = 0x1
 	mfSeparator = 0x800
 
 	tpmRightButton = 0x0002
@@ -46,11 +51,28 @@ const (
 
 	idiApplication = 32512
 	smCxSmIcon     = 49
+	smCySmIcon     = 50
 
-	cmdFix       = 1
-	cmdPause     = 2
-	cmdAutostart = 3
-	cmdQuit      = 4
+	keyRead = 0x20019
+
+	swShowNormal = 1
+	diNormal     = 3
+	dibRGBColors = 0
+
+	cmdFix        = 1
+	cmdPause      = 2
+	cmdAutostart  = 3
+	cmdOpenLog    = 4
+	cmdOpenFolder = 5
+	cmdUninstall  = 6
+	cmdQuit       = 7
+
+	// MessageBox 按钮与图标
+	mbYesNo       = 0x00000004
+	mbIconError   = 0x00000010
+	mbIconWarning = 0x00000030
+	mbDefButton2  = 0x00000100
+	idYes         = 6
 )
 
 type wndClassExW struct {
@@ -105,6 +127,34 @@ type rect struct {
 	Bottom int32
 }
 
+// 以下三个结构用于把图标离屏绘制成 32 位位图后去色
+type bitmapInfoHeader struct {
+	BiSize          uint32
+	BiWidth         int32
+	BiHeight        int32
+	BiPlanes        uint16
+	BiBitCount      uint16
+	BiCompression   uint32
+	BiSizeImage     uint32
+	BiXPelsPerMeter int32
+	BiYPelsPerMeter int32
+	BiClrUsed       uint32
+	BiClrImportant  uint32
+}
+
+type bitmapInfo struct {
+	BmiHeader bitmapInfoHeader
+	BmiColors [1]uint32
+}
+
+type iconInfo struct {
+	FIcon    int32
+	XHotspot uint32
+	YHotspot uint32
+	HbmMask  uintptr
+	HbmColor uintptr
+}
+
 var (
 	trayHwnd          uintptr
 	nid               notifyIconData
@@ -112,6 +162,13 @@ var (
 	trayWndProc       uintptr
 	className, _      = syscall.UTF16FromString("TaskbarFixTrayWnd")
 	tipText, _        = syscall.UTF16FromString("TaskbarFix - 任务栏图标修复")
+
+	// 正常态 / 暂停态（灰显）图标句柄
+	iconNormal uintptr
+	iconPaused uintptr
+
+	// 主循环每秒上报一次当前桌面的应用窗口数，供菜单状态栏显示
+	windowCount atomic.Int64
 
 	// 点击菜单后由主循环消费；暂停开关跨 goroutine 共享
 	actions = make(chan string, 8)
@@ -139,18 +196,181 @@ func SignalExisting() {
 	win32.CloseHandle.Call(h)
 }
 
-func updateTrayTip() {
-	var t string
+// SetWindowCount 由主循环上报当前桌面的应用窗口数，供菜单状态栏显示
+// （窗口枚举与 COM 都留在主线程，UI 线程只读这个值）
+func SetWindowCount(n int) {
+	windowCount.Store(int64(n))
+}
+
+// ApplySystemTheme 让系统菜单跟随系统深浅色：深色时启用 uxtheme 的 ForceDark。
+// 必须在创建任何窗口前调用；系统不认这两个序号时静默保持默认外观。
+func ApplySystemTheme() {
+	if appsUseLightTheme() {
+		return
+	}
+	// 序号 135 = SetPreferredAppMode(int)，2 = ForceDark
+	setPreferred := win32.ProcByOrdinal("uxtheme.dll", 135)
+	if setPreferred == 0 {
+		return
+	}
+	if r, _, _ := syscall.SyscallN(setPreferred, 2); r > 3 {
+		return
+	}
+	// 序号 136 = FlushMenuThemes()
+	if flush := win32.ProcByOrdinal("uxtheme.dll", 136); flush != 0 {
+		syscall.SyscallN(flush)
+	}
+}
+
+// appsUseLightTheme 读取系统「应用模式」是否为浅色；读不到时按浅色处理
+func appsUseLightTheme() bool {
+	const personalizePath = `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
+	var hKey syscall.Handle
+	pathPtr, _ := syscall.UTF16PtrFromString(personalizePath)
+	r, _, _ := win32.RegOpenKeyExW.Call(
+		uintptr(syscall.HKEY_CURRENT_USER),
+		uintptr(unsafe.Pointer(pathPtr)),
+		0,
+		keyRead,
+		uintptr(unsafe.Pointer(&hKey)),
+	)
+	if r != 0 {
+		return true
+	}
+	defer win32.RegCloseKey.Call(uintptr(hKey))
+
+	namePtr, _ := syscall.UTF16PtrFromString("AppsUseLightTheme")
+	var v uint32
+	size := uint32(unsafe.Sizeof(v))
+	var typ uint32
+	r, _, _ = win32.RegQueryValueExW.Call(
+		uintptr(hKey),
+		uintptr(unsafe.Pointer(namePtr)),
+		0,
+		uintptr(unsafe.Pointer(&typ)),
+		uintptr(unsafe.Pointer(&v)),
+		uintptr(unsafe.Pointer(&size)),
+	)
+	if r != 0 {
+		return true
+	}
+	return v != 0
+}
+
+// updateTrayState 同步托盘提示文字与图标（暂停时换成灰显图标）
+func updateTrayState() {
+	t := "TaskbarFix - 监听中"
 	if paused.Load() {
 		t = "TaskbarFix - 已暂停"
-	} else {
-		t = "TaskbarFix - 监听中"
 	}
 	u, _ := syscall.UTF16FromString(t)
 	copy(nid.SzTip[:], u)
-	nid.UFlags = nifTip
+	nid.UFlags = nifTip | nifIcon
+	nid.HIcon = currentIcon()
 	win32.ShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 	nid.UFlags = nifMsg | nifIcon | nifTip
+}
+
+// currentIcon 返回当前应显示的图标；暂停态首次使用时才生成灰显版本
+func currentIcon() uintptr {
+	if !paused.Load() {
+		return iconNormal
+	}
+	if iconPaused == 0 {
+		iconPaused = grayIcon(iconNormal)
+	}
+	if iconPaused == 0 {
+		return iconNormal
+	}
+	return iconPaused
+}
+
+// grayIcon 把图标离屏绘制到 32 位 DIB 后按亮度去色，返回新图标句柄；
+// 失败返回 0，调用方回退到原图标。
+func grayIcon(src uintptr) uintptr {
+	if src == 0 {
+		return 0
+	}
+	cx, _, _ := win32.GetSystemMetrics.Call(smCxSmIcon)
+	cy, _, _ := win32.GetSystemMetrics.Call(smCySmIcon)
+	if cx == 0 || cy == 0 {
+		return 0
+	}
+
+	bmi := bitmapInfo{BmiHeader: bitmapInfoHeader{
+		BiSize:     uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+		BiWidth:    int32(cx),
+		BiHeight:   -int32(cy), // 负高度表示自上而下，便于按行遍历像素
+		BiPlanes:   1,
+		BiBitCount: 32,
+	}}
+	var bits unsafe.Pointer
+	hbm, _, _ := win32.CreateDIBSection.Call(0, uintptr(unsafe.Pointer(&bmi)), dibRGBColors, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if hbm == 0 || bits == nil {
+		return 0
+	}
+	defer win32.DeleteObject.Call(hbm)
+
+	hdc, _, _ := win32.CreateCompatibleDC.Call(0)
+	if hdc == 0 {
+		return 0
+	}
+	old, _, _ := win32.SelectObject.Call(hdc, hbm)
+	win32.DrawIconEx.Call(hdc, 0, 0, src, cx, cy, 0, 0, diNormal)
+	win32.SelectObject.Call(hdc, old)
+	win32.DeleteDC.Call(hdc)
+
+	px := unsafe.Slice((*uint8)(bits), int(cx*cy*4))
+	for i := 0; i+3 < len(px); i += 4 {
+		b, g, r := uint32(px[i]), uint32(px[i+1]), uint32(px[i+2])
+		l := uint8((r*299 + g*587 + b*114) / 1000)
+		px[i], px[i+1], px[i+2] = l, l, l
+	}
+
+	mask, _, _ := win32.CreateBitmap.Call(cx, cy, 1, 1, 0)
+	ii := iconInfo{FIcon: 1, HbmMask: mask, HbmColor: hbm}
+	h, _, _ := win32.CreateIconIndirect.Call(uintptr(unsafe.Pointer(&ii)))
+	if mask != 0 {
+		win32.DeleteObject.Call(mask)
+	}
+	return h
+}
+
+// statusText 生成菜单顶部的状态行
+func statusText() string {
+	state := "监听中"
+	if paused.Load() {
+		state = "已暂停"
+	}
+	return fmt.Sprintf("TaskbarFix · %s · 当前桌面 %d 个窗口", state, windowCount.Load())
+}
+
+// appendItem 追加一个菜单项；text 为空表示分隔线
+func appendItem(menu uintptr, flags, id uintptr, text string) {
+	if text == "" {
+		win32.AppendMenuW.Call(menu, flags, 0, 0)
+		return
+	}
+	s, _ := syscall.UTF16PtrFromString(text)
+	win32.AppendMenuW.Call(menu, flags, id, uintptr(unsafe.Pointer(s)))
+}
+
+// checkedFlag 把 bool 转成菜单的勾选标志位
+func checkedFlag(on bool) uintptr {
+	if on {
+		return mfChecked
+	}
+	return 0
+}
+
+// openPath 用系统默认方式打开文件或目录
+func openPath(path string) {
+	if path == "" {
+		return
+	}
+	verb, _ := syscall.UTF16PtrFromString("open")
+	p, _ := syscall.UTF16PtrFromString(path)
+	win32.ShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(p)), 0, 0, swShowNormal)
 }
 
 // loadTrayIcon 优先加载 exe 同目录下的 taskbarfix.ico，找不到时回退到系统通用图标
@@ -185,8 +405,59 @@ func requestQuit() {
 	os.Exit(0)
 }
 
+// confirmUninstall 弹出系统对话框二次确认，默认按钮为「否」
+func confirmUninstall() bool {
+	text := "将执行以下清理并退出：\r\n" +
+		"· 移除开机自启项\r\n" +
+		"· 删除日志文件（TaskbarFix.log / TaskbarFix.log.1）\r\n" +
+		"· 删除程序文件（taskbarfix.exe、taskbarfix.ico）"
+	title := "卸载 TaskbarFix"
+	t, _ := syscall.UTF16PtrFromString(text)
+	c, _ := syscall.UTF16PtrFromString(title)
+	r, _, _ := win32.MessageBoxW.Call(
+		trayHwnd,
+		uintptr(unsafe.Pointer(t)),
+		uintptr(unsafe.Pointer(c)),
+		mbYesNo|mbIconWarning|mbDefButton2,
+	)
+	return r == idYes
+}
+
+// runUninstall 完整卸载：确认 → 去自启、删日志、安排自删程序文件 → 退出
+func runUninstall() {
+	if !confirmUninstall() {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		logx.Printf("卸载失败: 取不到程序路径: %v", err)
+		return
+	}
+	logPath := logx.Path()
+
+	logx.Printf("用户选择卸载，开始清理")
+	removeTrayIcon()
+	if trayHwnd != 0 {
+		win32.DestroyWindow.Call(trayHwnd)
+	}
+	logx.Close() // 日志文件必须先关闭才能删除
+
+	if err := uninstall.Run(logPath, exe); err != nil {
+		// 自删命令没起来时明确提示，避免进程退出后残留文件无人知道
+		logx.Printf("卸载未完成: %v", err)
+		msg, _ := syscall.UTF16PtrFromString("自动删除程序文件失败，请手动删除：\r\n" + exe)
+		title, _ := syscall.UTF16PtrFromString("卸载未完成")
+		win32.MessageBoxW.Call(0, uintptr(unsafe.Pointer(msg)), uintptr(unsafe.Pointer(title)), mbIconError)
+	}
+	os.Exit(0)
+}
+
 // trayIconRect 查询托盘图标在屏幕上的实际矩形，用于确认图标真的挂上去了
 func trayIconRect() (rect, bool) {
+	// 排障用的可选接口，缺导出时直接跳过，不能让进程崩掉
+	if err := win32.ShellNotifyIconGetRect.Find(); err != nil {
+		return rect{}, false
+	}
 	id := notifyIconIdentifier{
 		CbSize: uint32(unsafe.Sizeof(notifyIconIdentifier{})),
 		HWnd:   trayHwnd,
@@ -203,7 +474,10 @@ func addTrayIcon() {
 	nid.UID = 1
 	nid.UFlags = nifMsg | nifIcon | nifTip
 	nid.UCallbackMessage = wmTray
-	nid.HIcon = loadTrayIcon()
+	if iconNormal == 0 {
+		iconNormal = loadTrayIcon()
+	}
+	nid.HIcon = currentIcon()
 	copy(nid.SzTip[:], tipText)
 	r, _, err := win32.ShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 	if r == 0 {
@@ -256,31 +530,29 @@ func showMenu() {
 	menu, _, _ := win32.CreatePopupMenu.Call()
 	defer win32.DestroyMenu.Call(menu)
 
-	s1, _ := syscall.UTF16PtrFromString("立即修复")
-	win32.AppendMenuW.Call(menu, mfString, cmdFix, uintptr(unsafe.Pointer(s1)))
+	// 顶部状态行：灰色不可点，直接给出运行状态与当前桌面窗口数
+	appendItem(menu, mfString|mfGrayed, 0, statusText())
+	appendItem(menu, mfSeparator, 0, "")
 
-	// 一个菜单项同时表达状态和操作：✓ 监听中（点一下暂停）/ ✕ 暂停监听（点一下恢复）
-	toggleLabel := "✓ 监听中"
-	if paused.Load() {
-		toggleLabel = "✕ 暂停监听"
-	}
-	tg, _ := syscall.UTF16PtrFromString(toggleLabel)
-	win32.AppendMenuW.Call(menu, mfString, cmdPause, uintptr(unsafe.Pointer(tg)))
+	// 立即修复设为默认项（加粗，回车触发）
+	appendItem(menu, mfString, cmdFix, "立即修复(&F)")
+	appendItem(menu, mfString|checkedFlag(paused.Load()), cmdPause, "暂停监听(&P)")
+	appendItem(menu, mfString|checkedFlag(autostart.Enabled()), cmdAutostart, "开机自启(&A)")
 
-	// 开机自启开关：同样用 ✓ / ✕ 表示当前状态
-	autoLabel := "✕ 开机自启"
-	if autostart.Enabled() {
-		autoLabel = "✓ 开机自启"
-	}
-	ag, _ := syscall.UTF16PtrFromString(autoLabel)
-	win32.AppendMenuW.Call(menu, mfString, cmdAutostart, uintptr(unsafe.Pointer(ag)))
+	appendItem(menu, mfSeparator, 0, "")
+	appendItem(menu, mfString, cmdOpenLog, "打开日志(&L)")
+	appendItem(menu, mfString, cmdOpenFolder, "打开程序目录(&D)")
 
-	win32.AppendMenuW.Call(menu, mfSeparator, 0, 0)
-	s3, _ := syscall.UTF16PtrFromString("退出")
-	win32.AppendMenuW.Call(menu, mfString, cmdQuit, uintptr(unsafe.Pointer(s3)))
+	appendItem(menu, mfSeparator, 0, "")
+	appendItem(menu, mfString, cmdUninstall, "卸载(&U)")
+	appendItem(menu, mfString, cmdQuit, "退出(&X)")
+
+	win32.SetMenuDefaultItem.Call(menu, cmdFix, 0)
 
 	win32.SetForegroundWindow.Call(trayHwnd)
 	r, _, _ := win32.TrackPopupMenu.Call(menu, tpmRightButton|tpmReturnCmd, uintptr(pt.X), uintptr(pt.Y), 0, trayHwnd, 0)
+	// 菜单关闭后补一条空消息，避免菜单短暂置顶残留
+	win32.PostMessageW.Call(trayHwnd, wmNull, 0, 0)
 
 	switch uint32(r) {
 	case cmdFix:
@@ -290,7 +562,7 @@ func showMenu() {
 		}
 	case cmdPause:
 		paused.Store(!paused.Load())
-		updateTrayTip()
+		updateTrayState()
 	case cmdAutostart:
 		on, err := autostart.Toggle()
 		if err != nil {
@@ -305,6 +577,14 @@ func showMenu() {
 			logx.Printf("已关闭开机自启")
 			showBalloon("TaskbarFix", "已关闭开机自启")
 		}
+	case cmdOpenLog:
+		openPath(logx.Path())
+	case cmdOpenFolder:
+		if exe, err := os.Executable(); err == nil {
+			openPath(filepath.Dir(exe))
+		}
+	case cmdUninstall:
+		runUninstall()
 	case cmdQuit:
 		requestQuit()
 	}
@@ -314,13 +594,8 @@ func trayProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	switch uint32(msg) {
 	case wmTray:
 		switch uint32(lparam) {
-		case wmRButtonUp, wmContextMenu:
+		case wmLButtonUp, wmRButtonUp, wmContextMenu:
 			showMenu()
-		case wmLButtonDbl:
-			select {
-			case actions <- "fix":
-			default:
-			}
 		}
 		return 0
 	case wmDestroy:
