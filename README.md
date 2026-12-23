@@ -94,6 +94,7 @@ Copy-Item assets\taskbarfix.ico dist\
 | `-once` | 关 | 执行一次全量处理后退出（手动修复用） |
 | `-notray` | 关 | 不显示托盘图标，纯后台运行 |
 | `-log` | `%LOCALAPPDATA%\TaskbarFix.log` | 日志文件路径 |
+| `-memstat` | 关 | 每 30 秒输出一次 Go 内存统计（HeapAlloc/HeapSys/NumGC），排障用 |
 
 ## 开机自启
 

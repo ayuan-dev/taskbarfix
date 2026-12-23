@@ -98,6 +98,7 @@ func main() {
 	noTray := flag.Bool("notray", false, "不显示托盘图标，纯后台运行")
 	once := flag.Bool("once", false, "只执行一次全量处理后退出")
 	method := flag.String("method", "retab", "处理方式：retab（删除重建按钮，有闪动）或 resend（重发图标，无闪动）")
+	memstat := flag.Bool("memstat", false, "每 30 秒输出一次 Go 内存统计（排障用）")
 	logPath := flag.String("log", logx.DefaultPath(), "日志文件路径")
 	flag.Parse()
 
@@ -174,6 +175,8 @@ func main() {
 	verifyPending := false
 	verifyCount := 0
 
+	var lastMemAt time.Time
+
 	ticker := time.NewTicker(time.Duration(*interval) * time.Millisecond)
 	defer ticker.Stop()
 
@@ -231,6 +234,16 @@ func main() {
 				known = fresh
 				lastKnownRefresh = time.Now()
 				tray.SetWindowCount(len(fresh))
+			}
+
+			// 排障：定时输出 Go 内存统计
+			if *memstat && time.Since(lastMemAt) >= 30*time.Second {
+				var ms runtime.MemStats
+				runtime.ReadMemStats(&ms)
+				logx.Printf("内存 | HeapAlloc=%.1fMB HeapInuse=%.1fMB HeapSys=%.1fMB StackInuse=%.1fMB Sys=%.1fMB NumGC=%d",
+					float64(ms.HeapAlloc)/1e6, float64(ms.HeapInuse)/1e6, float64(ms.HeapSys)/1e6,
+					float64(ms.StackInuse)/1e6, float64(ms.Sys)/1e6, ms.NumGC)
+				lastMemAt = time.Now()
 			}
 
 			// 1) 桌面切换（带沉淀与冷却）
